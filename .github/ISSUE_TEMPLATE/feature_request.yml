@@ -1,0 +1,62 @@
+name: Feature request
+description: Propose new functionality or an improvement to the existing API.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for suggesting an improvement. Please describe the problem first; the right solution is easier to agree on once the use case is clear.
+
+  - type: checkboxes
+    id: preflight
+    attributes:
+      label: Preflight checklist
+      options:
+        - label: I have searched the [existing issues](https://github.com/SourceRegistry/node-redfish/issues) and this has not been requested yet.
+          required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What are you trying to do, and what makes it difficult or impossible today?
+      placeholder: "I need to read the firmware inventory from UpdateService, but..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: The API or behavior you would like to see. A code sample of the intended usage is helpful.
+      render: ts
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you use today (for example the generic `client.get()` / `client.post()` methods), or other approaches you considered.
+
+  - type: input
+    id: spec
+    attributes:
+      label: Redfish specification reference
+      description: The relevant schema, resource, or section of the DMTF Redfish specification, if applicable.
+      placeholder: "UpdateService.v1_11_0, DSP0266"
+
+  - type: dropdown
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - I would like to submit a pull request for this
+        - I can help test it against real hardware
+        - I am not able to contribute at this time
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context

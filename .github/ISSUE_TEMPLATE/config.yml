@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/SourceRegistry/node-redfish/security/advisories/new
+    about: Report vulnerabilities privately. Do not open a public issue.
+  - name: Documentation
+    url: https://sourceregistry.github.io/node-redfish/
+    about: Full API reference for node-redfish.
+  - name: DMTF Redfish specification
+    url: https://www.dmtf.org/standards/redfish
+    about: Questions about the Redfish standard itself.
