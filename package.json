@@ -56,21 +56,21 @@
     "release:dry": "semantic-release --dry-run --no-ci"
   },
   "dependencies": {
-    "undici": "^8.10.2"
+    "undici": "^8.14.0"
   },
   "devDependencies": {
-    "@semantic-release/changelog": "^6.0.3",
-    "@semantic-release/git": "^10.0.1",
-    "@types/node": "^26.4.1",
-    "@typescript-eslint/eslint-plugin": "^8.18.0",
-    "@typescript-eslint/parser": "^8.18.0",
-    "@vitest/coverage-v8": "^5.0.0",
-    "eslint": "^10.10.0",
+    "@semantic-release/changelog": "^7.0.0",
+    "@semantic-release/git": "^11.0.1",
+    "@types/node": "^26.6.11",
+    "@typescript-eslint/eslint-plugin": "^8.74.0",
+    "@typescript-eslint/parser": "^8.74.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "eslint": "^10.16.0",
     "semantic-release": "^25.0.9",
     "typedoc": "^0.28.20",
-    "typescript": "^6.0.3",
-    "vite": "^8.2.2",
-    "vite-plugin-dts": "^5.1.0",
-    "vitest": "^5.0.0"
+    "typescript": "~6.0.3",
+    "vite": "^8.4.0",
+    "vite-plugin-dts": "^5.1.2",
+    "vitest": "^5.1.2"
   }
 }
