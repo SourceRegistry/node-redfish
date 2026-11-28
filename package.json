@@ -68,7 +68,7 @@
     "eslint": "^10.16.0",
     "semantic-release": "^25.0.9",
     "typedoc": "^0.28.20",
-    "typescript": "~6.0.3",
+    "typescript": "~7.0.2",
     "vite": "^8.4.0",
     "vite-plugin-dts": "^5.1.2",
     "vitest": "^5.1.2"
