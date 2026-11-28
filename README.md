@@ -32,6 +32,8 @@ TypeScript client for the DMTF [Redfish](https://www.dmtf.org/standards/redfish)
 - Optional acceptance of self-signed or vendor-issued TLS certificates
 - Action targets resolved from each resource's `Actions` block, as defined by the specification
 - Typed helpers for Systems, Chassis, Managers, and Sessions, plus generic request methods for any other resource
+- Polling of asynchronous operations (`202 Accepted` task monitors), honouring `Retry-After`
+- Automatic paging of collections via `Members@odata.nextLink`
 - Dual ESM/CommonJS distribution with bundled type declarations
 
 ## Contents
@@ -42,6 +44,7 @@ TypeScript client for the DMTF [Redfish](https://www.dmtf.org/standards/redfish)
   - [Authentication](#authentication)
   - [Self-signed certificates](#self-signed-certificates)
   - [API surface](#api-surface)
+  - [Asynchronous operations](#asynchronous-operations)
   - [Errors](#errors)
 - [Contributing](#contributing)
 - [License](#license)
@@ -113,35 +116,76 @@ client.getServiceRoot();
 client.getSystems();          // expanded ComputerSystem[]
 client.getSystemIds();        // string[] of resource IDs
 client.getSystem(id);
-client.resetSystem(id, resetType); // 'On' | 'ForceOff' | 'GracefulRestart' | ...
+client.resetSystem(id, resetType, options?); // 'On' | 'ForceOff' | 'GracefulRestart' | ...
 
 client.getChassisCollection();
+client.getChassisIds();
 client.getChassis(id);
 client.getPower(chassisId);
 client.getThermal(chassisId);
 
 client.getManagers();
+client.getManagerIds();
 client.getManager(id);
-client.resetManager(id, resetType);
+client.resetManager(id, resetType, options?);
 
 client.getSessions();
 
+// Collections (follow Members@odata.nextLink across all pages)
+client.getCollection(path);           // first page, unexpanded
+client.getCollectionMembers(path);    // every member link
+client.getExpandedCollection(path);   // every member, fully fetched
+
+// Asynchronous operations
+client.waitForTask(responseOrTaskMonitorUri, options?);
+
 // Generic escape hatches for anything not wrapped above
 client.get(path);
+client.getWithETag(path);         // { data, etag, status }
 client.post(path, body);
-client.patch(path, body, etag);  // sends If-Match when etag is given
+client.patch(path, body, etag);   // sends If-Match when etag is given
 client.put(path, body, etag);
 client.delete(path);
+client.request(path, options);    // full RedfishResponse, including 202 task monitors
 ```
 
 `resetSystem`/`resetManager` read the action `target` URL from the resource's own `Actions` block (per the Redfish spec) rather than assuming a fixed path, and throw `RedfishActionNotSupportedError` if the resource doesn't advertise that action.
+
+Every request carries the headers the Redfish Specification asks clients to send: `Accept: application/json`, `OData-Version: 4.0`, and a `User-Agent` of `node-redfish/<version>`. Set the `userAgent` client option to override it, or to `false` to omit it. The installed version is exported as `VERSION`.
+
+### Asynchronous operations
+
+Services answer long-running requests with `202 Accepted` and a task monitor URI. `request()` returns that response as is; pass it to `waitForTask()` to poll until the operation finishes. Polling honours the service's `Retry-After` header.
+
+```ts
+const accepted = await client.request('/redfish/v1/UpdateService/Actions/UpdateService.SimpleUpdate', {
+  method: 'POST',
+  body: { ImageURI: 'https://files.example/firmware.bin' },
+});
+
+const result = await client.waitForTask(accepted, {
+  pollIntervalMs: 5_000,       // used when the service sends no Retry-After (default 2s)
+  timeoutMs: 20 * 60_000,      // default 30 minutes
+  onProgress: (task) => console.log(task.TaskState, task.PercentComplete),
+});
+
+console.log(result.task?.TaskState); // 'Completed'
+```
+
+A response that is not `202 Accepted` is returned unchanged, so `waitForTask(await client.request(...))` handles synchronous and asynchronous services alike. The reset helpers accept the same behavior through `wait`:
+
+```ts
+await client.resetSystem(id, 'GracefulRestart', { wait: true });
+await client.resetManager(id, 'GracefulRestart', { wait: { timeoutMs: 10 * 60_000 } });
+```
 
 ### Errors
 
 | Error | When it's thrown |
 | --- | --- |
-| `RedfishError` | Non-2xx response; carries `status`, `statusText`, parsed `body`, and `extendedInfo` (from `@Message.ExtendedInfo`). |
-| `RedfishTimeoutError` | Request exceeded `timeoutMs` (default 15s). |
+| `RedfishError` | Non-2xx response; carries `status`, `statusText`, parsed `body`, `extendedInfo` (from `@Message.ExtendedInfo`), and `retryAfterMs` (from `Retry-After`, typically on 503). |
+| `RedfishTimeoutError` | Request exceeded `timeoutMs` (default 15s), or `waitForTask()` exceeded its own `timeoutMs`. |
+| `RedfishTaskError` | An asynchronous operation ended in `Exception`, `Killed`, or `Cancelled`; carries the last `task` seen and its `taskState`. |
 | `RedfishActionNotSupportedError` | Requested action isn't present on the resource. |
 
 ## Contributing
