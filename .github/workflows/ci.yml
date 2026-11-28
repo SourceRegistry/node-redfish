@@ -181,10 +181,11 @@ jobs:
         with:
           fetch-depth: 0
 
+      # semantic-release >=26 requires Node >=26.13.
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: 22.x
+          node-version: 26.x
           cache: npm
 
       - name: Install dependencies
