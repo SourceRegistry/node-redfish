@@ -73,6 +73,42 @@ jobs:
         env:
           REDFISH_TEST_BASE_URL: http://localhost:5000
 
+  # Merges Dependabot pull requests once `test` and `integration` pass.
+  # Only patch and minor updates are merged automatically; major updates
+  # (which may contain breaking changes) are left open for manual review.
+  #
+  # Runs as a job inside CI rather than relying on GitHub's auto-merge
+  # setting, so no branch protection rules are needed: `needs` guarantees
+  # the merge only happens after every required job has succeeded.
+  #
+  # Note: a merge made with GITHUB_TOKEN does not trigger a new workflow
+  # run on `main`, so a runtime dependency update (`fix(deps)`) is
+  # released together with the next commit pushed to `main`.
+  dependabot-auto-merge:
+    name: Dependabot auto-merge
+    needs: [test, integration]
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v2
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge patch and minor updates
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        run: gh pr merge "$PR_URL" --squash --delete-branch
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
   # Builds API docs with TypeDoc and publishes them to GitHub Pages.
   #
   # One-time setup: in the repo's Settings > Pages, set "Source" to
