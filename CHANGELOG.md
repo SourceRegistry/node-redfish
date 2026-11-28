@@ -1,3 +1,10 @@
+# [1.1.0](https://github.com/SourceRegistry/node-redfish/compare/v1.0.3...v1.1.0) (2026-11-28)
+
+
+### Features
+
+* add async task handling, collection paging, and protocol headers ([3d0de24](https://github.com/SourceRegistry/node-redfish/commit/3d0de24236fedbaf10b8eece733a797ba6ff9964))
+
 ## [1.0.3](https://github.com/SourceRegistry/node-redfish/compare/v1.0.2...v1.0.3) (2026-11-28)
 
 
