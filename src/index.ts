@@ -1,5 +1,6 @@
 export { RedfishClient } from './client.js';
 export type {
+  ActionOptions,
   RedfishAuth,
   RedfishAuthBasic,
   RedfishAuthNone,
@@ -7,9 +8,12 @@ export type {
   RedfishAuthToken,
   RedfishClientOptions,
   RedfishResponse,
+  RedfishTaskResult,
   RequestOptions,
+  WaitForTaskOptions,
 } from './client.js';
-export { RedfishActionNotSupportedError, RedfishError, RedfishTimeoutError } from './errors.js';
+export { RedfishActionNotSupportedError, RedfishError, RedfishTaskError, RedfishTimeoutError } from './errors.js';
+export { VERSION } from './version.js';
 export type {
   Boot,
   Chassis,
@@ -25,12 +29,15 @@ export type {
   RedfishAction,
   RedfishCollection,
   RedfishErrorPayload,
+  RedfishMessage,
   ResetType,
   ServiceRoot,
   ServiceRootActions,
   Session,
   SessionService,
   Status,
+  Task,
+  TaskState,
   Temperature,
   Thermal,
 } from './types.js';

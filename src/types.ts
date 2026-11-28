@@ -189,6 +189,55 @@ export interface SessionService extends ODataResource {
   Sessions?: ODataId;
 }
 
+/** A message from a message registry, as used in `@Message.ExtendedInfo` and `Task.Messages`. */
+export interface RedfishMessage {
+  MessageId?: string;
+  Message?: string;
+  MessageArgs?: string[];
+  MessageSeverity?: 'OK' | 'Warning' | 'Critical' | string;
+  /** Deprecated in the Message schema in favor of `MessageSeverity`. */
+  Severity?: string;
+  Resolution?: string;
+  RelatedProperties?: string[];
+  [key: string]: unknown;
+}
+
+/** `TaskState` values from the Task schema (Task v1_7). */
+export type TaskState =
+  | 'New'
+  | 'Starting'
+  | 'Running'
+  | 'Suspended'
+  | 'Interrupted'
+  | 'Pending'
+  | 'Stopping'
+  | 'Completed'
+  | 'Killed'
+  | 'Exception'
+  | 'Service'
+  | 'Cancelling'
+  | 'Cancelled';
+
+/** A Task resource, which describes a long-running operation (Redfish Specification, "Asynchronous operations"). */
+export interface Task extends ODataResource {
+  TaskState?: TaskState | string;
+  TaskStatus?: 'OK' | 'Warning' | 'Critical' | string;
+  PercentComplete?: number | null;
+  StartTime?: string;
+  EndTime?: string;
+  EstimatedDuration?: string | null;
+  TaskMonitor?: string;
+  Messages?: RedfishMessage[];
+  HidePayload?: boolean;
+  Payload?: {
+    HttpOperation?: string;
+    TargetUri?: string;
+    JsonBody?: string;
+    HttpHeaders?: string[];
+    [key: string]: unknown;
+  };
+}
+
 export interface RedfishErrorPayload {
   error?: {
     code?: string;

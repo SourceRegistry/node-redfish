@@ -1,9 +1,10 @@
 import { Agent } from 'undici';
-import { RedfishActionNotSupportedError, RedfishError, RedfishTimeoutError } from './errors.js';
+import { RedfishActionNotSupportedError, RedfishError, RedfishTaskError, RedfishTimeoutError } from './errors.js';
 import type {
   Chassis,
   ComputerSystem,
   Manager,
+  ODataId,
   Power,
   RedfishAction,
   RedfishCollection,
@@ -11,8 +12,10 @@ import type {
   ResetType,
   ServiceRoot,
   Session,
+  Task,
   Thermal,
 } from './types.js';
+import { VERSION } from './version.js';
 
 export interface RedfishAuthBasic {
   type: 'basic';
@@ -51,6 +54,11 @@ export interface RedfishClientOptions {
   servicePath?: string;
   /** Per-request timeout in milliseconds. Defaults to 15000. */
   timeoutMs?: number;
+  /**
+   * `User-Agent` header sent with every request. Defaults to
+   * `node-redfish/<version>`. Pass `false` to omit the header.
+   */
+  userAgent?: string | false;
   /** Override the fetch implementation (mainly for testing). */
   fetch?: typeof fetch;
 }
@@ -58,7 +66,26 @@ export interface RedfishClientOptions {
 export interface RedfishResponse<T> {
   data: T;
   status: number;
+  /** The resource's ETag: the `ETag` response header, or `@odata.etag` from the body when the header is absent. */
   etag?: string;
+  /**
+   * The task monitor URI (from the `Location` header) when the service
+   * accepted the request asynchronously with `202 Accepted`. Pass the whole
+   * response to `waitForTask()` to wait for the operation to finish.
+   */
+  taskMonitor?: string;
+  /** How long the service asked the client to wait before polling, from `Retry-After`. */
+  retryAfterMs?: number;
+}
+
+/** The outcome of an asynchronous operation, as returned by `waitForTask()`. */
+export interface RedfishTaskResult<T> extends RedfishResponse<T | undefined> {
+  /**
+   * The last Task representation seen while waiting. When the task monitor
+   * was already gone and the outcome was read from the Task resource instead,
+   * `data` is `undefined` and this holds the completed Task.
+   */
+  task?: Task;
 }
 
 export interface RequestOptions {
@@ -69,8 +96,32 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+export interface WaitForTaskOptions {
+  /** Delay between polls when the service sends no `Retry-After`. Defaults to 2000 ms. */
+  pollIntervalMs?: number;
+  /** Give up and throw `RedfishTimeoutError` after this long. Defaults to 30 minutes. */
+  timeoutMs?: number;
+  /** Aborts the wait. */
+  signal?: AbortSignal;
+  /** Called with each Task snapshot the service reports while the operation runs. */
+  onProgress?: (task: Task) => void;
+}
+
+export interface ActionOptions {
+  /**
+   * If the service runs the action asynchronously (`202 Accepted`), wait for
+   * it to finish before resolving. Pass an object to tune the polling.
+   * Defaults to `false`: resolve as soon as the service accepts the request.
+   */
+  wait?: boolean | WaitForTaskOptions;
+}
+
 const DEFAULT_SERVICE_PATH = '/redfish/v1';
 const DEFAULT_TIMEOUT_MS = 15_000;
+const DEFAULT_POLL_INTERVAL_MS = 2_000;
+const DEFAULT_TASK_TIMEOUT_MS = 30 * 60_000;
+const FAILED_TASK_STATES = new Set(['Exception', 'Killed', 'Cancelled']);
+const FINISHED_TASK_STATES = new Set(['Completed', ...FAILED_TASK_STATES]);
 
 /**
  * Client for querying and managing Redfish-compliant BMCs.
@@ -93,6 +144,7 @@ export class RedfishClient {
   private readonly servicePath: string;
   private readonly auth: RedfishAuth;
   private readonly timeoutMs: number;
+  private readonly userAgent: string | undefined;
   private readonly fetchImpl: typeof fetch;
   private readonly dispatcher: Agent | undefined;
 
@@ -107,6 +159,7 @@ export class RedfishClient {
     this.servicePath = normalizeServicePath(options.servicePath ?? DEFAULT_SERVICE_PATH);
     this.auth = options.auth ?? { type: 'none' };
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.userAgent = options.userAgent === false ? undefined : (options.userAgent ?? `node-redfish/${VERSION}`);
     this.fetchImpl = options.fetch ?? fetch;
     this.dispatcher = options.insecure ? new Agent({ connect: { rejectUnauthorized: false } }) : undefined;
 
@@ -132,11 +185,11 @@ export class RedfishClient {
     const url = this.resolve(`${this.servicePath}/SessionService/Sessions`);
     const response = await this.rawFetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      headers: { ...this.protocolHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ UserName: this.auth.username, Password: this.auth.password }),
     });
     if (!response.ok) {
-      await throwRedfishError(response);
+      await throwRedfishError(response, url);
     }
     const token = response.headers.get('x-auth-token');
     if (!token) {
@@ -159,7 +212,9 @@ export class RedfishClient {
       return;
     }
     const url = this.resolve(this.sessionLocation);
-    await this.rawFetch(url, { method: 'DELETE', headers: this.authHeaders() }).catch(() => undefined);
+    await this.rawFetch(url, { method: 'DELETE', headers: { ...this.protocolHeaders(), ...this.authHeaders() } }).catch(
+      () => undefined,
+    );
     this.sessionLocation = undefined;
     this.token = this.auth.type === 'token' ? this.auth.token : undefined;
   }
@@ -188,12 +243,12 @@ export class RedfishClient {
   /**
    * Invokes `#ComputerSystem.Reset` on the given system. The action target
    * is read from the system's `Actions` block so vendor-specific paths are
-   * respected; falls back to the standard path if absent.
+   * respected.
    */
-  async resetSystem(id: string, resetType: ResetType): Promise<void> {
+  async resetSystem(id: string, resetType: ResetType, options: ActionOptions = {}): Promise<void> {
     const system = await this.getSystem(id);
     const action = system.Actions?.['#ComputerSystem.Reset'];
-    await this.invokeAction(action, '#ComputerSystem.Reset', { ResetType: resetType }, id);
+    await this.invokeAction(action, '#ComputerSystem.Reset', { ResetType: resetType }, id, options);
   }
 
   // ---------------------------------------------------------------------
@@ -240,10 +295,15 @@ export class RedfishClient {
     return this.get<Manager>(`${this.servicePath}/Managers/${id}`);
   }
 
-  async resetManager(id: string, resetType: ResetType): Promise<void> {
+  /**
+   * Invokes `#Manager.Reset`. With `{ wait: true }`, the client keeps polling
+   * through the period the manager is offline and logs in again afterwards if
+   * the service ended the session.
+   */
+  async resetManager(id: string, resetType: ResetType, options: ActionOptions = {}): Promise<void> {
     const manager = await this.getManager(id);
     const action = manager.Actions?.['#Manager.Reset'];
-    await this.invokeAction(action, '#Manager.Reset', { ResetType: resetType }, id);
+    await this.invokeAction(action, '#Manager.Reset', { ResetType: resetType }, id, options);
   }
 
   // ---------------------------------------------------------------------
@@ -255,12 +315,153 @@ export class RedfishClient {
   }
 
   // ---------------------------------------------------------------------
+  // Tasks
+  // ---------------------------------------------------------------------
+
+  /**
+   * Waits for an asynchronous operation to finish and returns its outcome.
+   *
+   * Pass the response of a request the service answered with
+   * `202 Accepted` (from `request()`), or a task monitor URI. A response that
+   * was not asynchronous is returned unchanged, so
+   * `await client.waitForTask(await client.request(...))` handles both cases.
+   *
+   * Follows the "Asynchronous operations" clause of the Redfish
+   * Specification: polls the task monitor, honouring `Retry-After`, until it
+   * stops returning `202` and then returns the operation's own status and
+   * body. If the monitor is gone (`404`/`410`), it reads the Task resource
+   * instead. While the service is temporarily offline (connection errors,
+   * `503`) it keeps polling until `timeoutMs`, and with session auth it logs
+   * in again if the service answers `401` afterwards.
+   *
+   * @throws RedfishTaskError if the task ends in `Exception`, `Killed` or `Cancelled`.
+   * @throws RedfishError if the operation itself failed.
+   * @throws RedfishTimeoutError if the task does not finish within `timeoutMs`.
+   */
+  async waitForTask<T = unknown>(
+    accepted: RedfishResponse<unknown> | string,
+    options: WaitForTaskOptions = {},
+  ): Promise<RedfishTaskResult<T>> {
+    if (typeof accepted !== 'string' && accepted.status !== 202) {
+      return accepted as RedfishTaskResult<T>;
+    }
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+    const deadline = Date.now() + timeoutMs;
+
+    let monitor = typeof accepted === 'string' ? accepted : accepted.taskMonitor;
+    let task = typeof accepted === 'string' ? undefined : asTask(accepted.data);
+    let taskUri = task?.['@odata.id'];
+    if (task) {
+      options.onProgress?.(task);
+    }
+    if (!monitor && !taskUri) {
+      throw new TypeError('waitForTask() needs a task monitor URI or a 202 response with a Location header or Task body');
+    }
+    let delay = (typeof accepted === 'string' ? undefined : accepted.retryAfterMs) ?? pollIntervalMs;
+    let reauthenticated = false;
+
+    for (;;) {
+      await sleep(Math.max(0, Math.min(delay, deadline - Date.now())), options.signal);
+      const url = monitor ?? taskUri!;
+      if (Date.now() >= deadline) {
+        throw new RedfishTimeoutError(url, timeoutMs);
+      }
+      delay = pollIntervalMs;
+
+      let response: RedfishResponse<unknown>;
+      try {
+        response = await this.request<unknown>(url, { method: 'GET', signal: options.signal });
+      } catch (error) {
+        if (options.signal?.aborted) {
+          throw error;
+        }
+        if (error instanceof RedfishError) {
+          if ((error.status === 404 || error.status === 410) && monitor) {
+            // The monitor is gone; the Task resource may still have the outcome.
+            monitor = undefined;
+            if (!taskUri) {
+              throw new RedfishTaskError(`Task monitor ${url} is gone and no Task resource is known`, { url, task });
+            }
+            delay = 0;
+            continue;
+          }
+          if (error.status === 404 || error.status === 410) {
+            throw new RedfishTaskError(`Task ${url} no longer exists`, { url, task });
+          }
+          if (error.status === 401 && this.auth.type === 'session' && !reauthenticated) {
+            // Services may require clients to log in again after going offline.
+            reauthenticated = true;
+            try {
+              await this.connect();
+            } catch (loginError) {
+              if (loginError instanceof RedfishError && loginError.status < 500) {
+                throw loginError;
+              }
+            }
+            delay = 0;
+            continue;
+          }
+          if (error.status === 503) {
+            delay = error.retryAfterMs ?? pollIntervalMs;
+            continue;
+          }
+          throw error;
+        }
+        // Connection refused/reset (fetch rejects with a TypeError) or a
+        // per-request timeout: the service may be offline as part of the
+        // operation, e.g. a manager reset. Anything else is a real failure.
+        if (error instanceof TypeError || error instanceof RedfishTimeoutError) {
+          continue;
+        }
+        throw error;
+      }
+      reauthenticated = false;
+
+      const reported = asTask(response.data);
+      if (reported) {
+        task = reported;
+        taskUri ??= reported['@odata.id'];
+        options.onProgress?.(reported);
+      }
+
+      if (monitor) {
+        if (response.status === 202) {
+          delay = response.retryAfterMs ?? pollIntervalMs;
+          continue;
+        }
+        // The monitor now answers as the original operation would have.
+        if (reported && reported.TaskState && FAILED_TASK_STATES.has(reported.TaskState)) {
+          throw taskFailed(url, reported);
+        }
+        return { ...response, data: response.data as T | undefined, task };
+      }
+
+      // Polling the Task resource directly.
+      if (reported?.TaskState && FINISHED_TASK_STATES.has(reported.TaskState)) {
+        if (FAILED_TASK_STATES.has(reported.TaskState)) {
+          throw taskFailed(url, reported);
+        }
+        return { data: undefined, status: response.status, etag: response.etag, task: reported };
+      }
+    }
+  }
+
+  // ---------------------------------------------------------------------
   // Generic request helpers
   // ---------------------------------------------------------------------
 
   async get<T>(path: string): Promise<T> {
     const { data } = await this.request<T>(path, { method: 'GET' });
     return data;
+  }
+
+  /**
+   * GETs a resource and returns it together with its ETag, for use with
+   * `patch(path, body, etag)` / `put(path, body, etag)`.
+   */
+  getWithETag<T>(path: string): Promise<RedfishResponse<T>> {
+    return this.request<T>(path, { method: 'GET' });
   }
 
   /** PATCH a resource. Pass `etag` to send `If-Match` (recommended by the Redfish spec for PATCH). */
@@ -285,20 +486,35 @@ export class RedfishClient {
     return data;
   }
 
-  /** Fetches a Redfish collection resource (the `Members` array of `@odata.id` links), unexpanded. */
+  /** Fetches a Redfish collection resource (the `Members` array of `@odata.id` links), unexpanded. Returns only the first page. */
   getCollection(path: string): Promise<RedfishCollection> {
     return this.get<RedfishCollection>(this.withinService(path));
   }
 
-  /** Fetches a collection and resolves every member to its full resource body. */
+  /** Returns the links to every member of a collection, following `Members@odata.nextLink` across pages. */
+  async getCollectionMembers(path: string): Promise<ODataId[]> {
+    const first = await this.getCollection(path);
+    const members = [...(first.Members ?? [])];
+    const seen = new Set<string>();
+    let next = first['Members@odata.nextLink'];
+    while (next && !seen.has(next)) {
+      seen.add(next);
+      const page = await this.get<RedfishCollection>(next);
+      members.push(...(page.Members ?? []));
+      next = page['Members@odata.nextLink'];
+    }
+    return members;
+  }
+
+  /** Fetches a collection (all pages) and resolves every member to its full resource body. */
   async getExpandedCollection<T>(path: string): Promise<T[]> {
-    const collection = await this.getCollection(this.withinService(path));
-    return Promise.all(collection.Members.map((member) => this.get<T>(member['@odata.id'])));
+    const members = await this.getCollectionMembers(path);
+    return Promise.all(members.map((member) => this.get<T>(member['@odata.id'])));
   }
 
   private async getCollectionIds(path: string): Promise<string[]> {
-    const collection = await this.getCollection(this.withinService(path));
-    return collection.Members.map((member) => idFromODataId(member['@odata.id']));
+    const members = await this.getCollectionMembers(path);
+    return members.map((member) => idFromODataId(member['@odata.id']));
   }
 
   private async invokeAction(
@@ -306,11 +522,15 @@ export class RedfishClient {
     actionName: string,
     body: unknown,
     resourceId: string,
+    options: ActionOptions,
   ): Promise<void> {
     if (!action?.target) {
       throw new RedfishActionNotSupportedError(actionName, resourceId);
     }
-    await this.request(action.target, { method: 'POST', body });
+    const response = await this.request(action.target, { method: 'POST', body });
+    if (options.wait && response.status === 202) {
+      await this.waitForTask(response, options.wait === true ? {} : options.wait);
+    }
   }
 
   private withinService(path: string): string {
@@ -327,6 +547,15 @@ export class RedfishClient {
     return `${this.baseUrl}${path.startsWith('/') ? path : `/${path}`}`;
   }
 
+  /** Headers the Redfish Specification asks clients to send on every request (Table 6). */
+  private protocolHeaders(): Record<string, string> {
+    const headers: Record<string, string> = { Accept: 'application/json', 'OData-Version': '4.0' };
+    if (this.userAgent) {
+      headers['User-Agent'] = this.userAgent;
+    }
+    return headers;
+  }
+
   private authHeaders(): Record<string, string> {
     if (this.token) {
       return { 'X-Auth-Token': this.token };
@@ -338,10 +567,14 @@ export class RedfishClient {
     return {};
   }
 
-  private async request<T>(path: string, options: RequestOptions): Promise<RedfishResponse<T>> {
+  /**
+   * Sends a request and returns the full response: body, status, ETag and,
+   * for `202 Accepted`, the task monitor to pass to `waitForTask()`.
+   */
+  async request<T>(path: string, options: RequestOptions = {}): Promise<RedfishResponse<T>> {
     const url = this.resolve(this.withinService(path));
     const headers: Record<string, string> = {
-      Accept: 'application/json',
+      ...this.protocolHeaders(),
       ...this.authHeaders(),
       ...options.headers,
     };
@@ -360,19 +593,35 @@ export class RedfishClient {
     });
 
     if (!response.ok) {
-      await throwRedfishError(response);
+      await throwRedfishError(response, url);
     }
 
-    const etag = response.headers.get('etag') ?? undefined;
-    if (response.status === 204) {
-      return { data: undefined as T, status: response.status, etag };
+    const result: RedfishResponse<T> = { data: undefined as T, status: response.status };
+    const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'));
+    if (retryAfterMs !== undefined) {
+      result.retryAfterMs = retryAfterMs;
     }
-    const text = await response.text();
-    const data = text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);
-    return { data, status: response.status, etag };
+    const location = response.headers.get('location');
+    if (response.status === 202 && location) {
+      result.taskMonitor = location;
+    }
+
+    if (response.status !== 204) {
+      const text = await response.text();
+      result.data = text.length > 0 ? (JSON.parse(text) as T) : (undefined as T);
+    }
+
+    const etag = response.headers.get('etag') ?? bodyETag(result.data);
+    if (etag) {
+      result.etag = etag;
+    }
+    return result;
   }
 
-  private async rawFetch(url: string, init: { method: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal }): Promise<Response> {
+  private async rawFetch(
+    url: string,
+    init: { method: string; headers?: Record<string, string>; body?: string; signal?: AbortSignal },
+  ): Promise<Response> {
     const controller = new AbortController();
     const signals = init.signal ? [init.signal, controller.signal] : [controller.signal];
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -415,6 +664,65 @@ function base64Encode(value: string): string {
   return btoa(value);
 }
 
+function bodyETag(data: unknown): string | undefined {
+  if (data && typeof data === 'object') {
+    const etag = (data as Record<string, unknown>)['@odata.etag'];
+    if (typeof etag === 'string') {
+      return etag;
+    }
+  }
+  return undefined;
+}
+
+function asTask(data: unknown): Task | undefined {
+  if (!data || typeof data !== 'object') {
+    return undefined;
+  }
+  const resource = data as Record<string, unknown>;
+  const type = resource['@odata.type'];
+  if ((typeof type === 'string' && type.startsWith('#Task.')) || 'TaskState' in resource) {
+    return resource as unknown as Task;
+  }
+  return undefined;
+}
+
+function taskFailed(url: string, task: Task): RedfishTaskError {
+  const detail = task.Messages?.find((message) => message.Message)?.Message;
+  const name = task.Id ?? task['@odata.id'] ?? url;
+  return new RedfishTaskError(`Task ${name} ended in state ${task.TaskState}${detail ? `: ${detail}` : ''}`, { url, task });
+}
+
+/** Parses `Retry-After` (delay-seconds or an HTTP-date, RFC 7231 §7.1.3) into milliseconds. */
+function parseRetryAfter(value: string | null): number | undefined {
+  if (!value) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (/^\d+$/.test(trimmed)) {
+    return Number(trimmed) * 1000;
+  }
+  const date = Date.parse(trimmed);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
 function combineSignals(signals: AbortSignal[]): AbortSignal {
   if (signals.length === 1) {
     return signals[0] as AbortSignal;
@@ -433,7 +741,7 @@ function combineSignals(signals: AbortSignal[]): AbortSignal {
   return controller.signal;
 }
 
-async function throwRedfishError(response: Response): Promise<never> {
+async function throwRedfishError(response: Response, requestUrl: string): Promise<never> {
   const text = await response.text().catch(() => '');
   let body: RedfishErrorPayload | string = text;
   try {
@@ -444,9 +752,10 @@ async function throwRedfishError(response: Response): Promise<never> {
   const message =
     (typeof body === 'object' && body.error?.message) || `Redfish request failed: ${response.status} ${response.statusText}`;
   throw new RedfishError(message, {
-    url: response.url,
+    url: response.url || requestUrl,
     status: response.status,
     statusText: response.statusText,
     body,
+    retryAfterMs: parseRetryAfter(response.headers.get('retry-after')),
   });
 }
