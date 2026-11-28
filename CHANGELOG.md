@@ -1,3 +1,10 @@
+## [1.0.3](https://github.com/SourceRegistry/node-redfish/compare/v1.0.2...v1.0.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* update dependencies to latest compatible versions ([13eff73](https://github.com/SourceRegistry/node-redfish/commit/13eff734d5121d24c1c553f6c5e06f95ef9ad4b0))
+
 ## [1.0.2](https://github.com/SourceRegistry/node-redfish/compare/v1.0.1...v1.0.2) (2026-09-06)
 
 
