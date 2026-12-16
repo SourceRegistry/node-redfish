@@ -1,3 +1,9 @@
+## [1.1.1](https://github.com/SourceRegistry/node-redfish/compare/v1.1.0...v1.1.1) (2026-12-16)
+
+### Bug Fixes
+
+* **deps:** bump undici from 8.14.0 to 8.14.1 ([#7](https://github.com/SourceRegistry/node-redfish/issues/7)) ([295127b](https://github.com/SourceRegistry/node-redfish/commit/295127b0c1621e27fe7bfa0489b3227f14d79e19))
+
 # [1.1.0](https://github.com/SourceRegistry/node-redfish/compare/v1.0.3...v1.1.0) (2026-11-28)
 
 
